@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>RAMPED — Custom Engine Experiment</title>
-<meta name="description" content="Ramped rebuilt on a small custom game engine written in C++ and compiled to WebAssembly. Two endless ramps in the sky.">
+<meta name="description" content="Ramped rebuilt on a small custom game engine written in C++ and compiled to WebAssembly. One curved, banked, walled Hot Wheels channel in the sky, with boost pads.">
 <style>
   * { margin:0; padding:0; box-sizing:border-box; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; }
   html, body { width:100%; height:100%; overflow:hidden; background:#0b1220; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
@@ -34,6 +34,10 @@
             border:1px solid rgba(255,255,255,.4); background:rgba(13,26,46,.55); color:#fff; font-size:12px; font-weight:800; letter-spacing:1.5px;
             display:none; cursor:pointer; backdrop-filter: blur(4px); }
   #btnEnd:active { transform:scale(.96); }
+  #btnReset { position:fixed; z-index:6; left:16px; bottom:calc(66px + env(safe-area-inset-bottom)); padding:12px 16px; border-radius:12px;
+            border:1px solid rgba(255,255,255,.4); background:rgba(13,26,46,.55); color:#fff; font-size:12px; font-weight:800; letter-spacing:1.5px;
+            display:none; cursor:pointer; backdrop-filter: blur(4px); }
+  #btnReset:active { transform:scale(.96); }
   #loading { position:fixed; inset:0; z-index:20; display:flex; align-items:center; justify-content:center; color:#cfe2ff; background:#0b1220; font-size:14px; letter-spacing:3px; }
   .hidden { display:none !important; }
 </style>
@@ -48,14 +52,14 @@
 <div class="hud" id="callout"></div>
 <div id="stabBtn">HOLD<br>STABILIZE</div>
 <button id="btnEnd">END RUN</button>
+<button id="btnReset">RESET CAR</button>
 
 <div class="overlay" id="menu">
   <h1>RAMPED</h1>
   <div class="sub">CUSTOM C++ ENGINE EXPERIMENT</div>
-  <button class="btn" id="btnUp">RAMP UP<small>climb the sky</small></button>
-  <button class="btn" id="btnDown">RAMP DOWN<small>gravity is your engine</small></button>
+  <button class="btn" id="btnStart">START TRACK<small>curved · banked · boosted</small></button>
   <div class="bests" id="menuBests"></div>
-  <div class="note">Steer: drag or ◀ ▶ &nbsp;·&nbsp; Air pitch: drag up/down or ▲ ▼ &nbsp;·&nbsp; Stabilize: hold button or SPACE</div>
+  <div class="note">Steer: drag or ◀ ▶ &nbsp;·&nbsp; Air pitch: drag up/down or ▲ ▼ &nbsp;·&nbsp; Stabilize: hold button or SPACE &nbsp;·&nbsp; Reset car: R</div>
 </div>
 
 <div class="overlay hidden" id="over">
@@ -104,31 +108,33 @@
     clearTimeout(calloutTimer);
     calloutTimer = setTimeout(function(){ calloutEl.style.opacity = 0; }, 1400);
   };
-  var lastMode = 1, running = false;
-  function bests(){ try { return JSON.parse(localStorage.getItem('rampedEngineBests') || '{"0":0,"1":0}'); } catch(e){ return {"0":0,"1":0}; } }
+  var running = false;
+  function trackBest(){ try { return parseFloat(localStorage.getItem('rampedEngineTrackBest') || '0') || 0; } catch(e){ return 0; } }
   function showBests(){
-    var b = bests();
     document.getElementById('menuBests').innerHTML =
-      'BEST UP&nbsp;&nbsp;' + Math.floor(b["0"]).toLocaleString() + ' m<br>BEST DOWN&nbsp;&nbsp;' + Math.floor(b["1"]).toLocaleString() + ' m';
+      'TRACK BEST&nbsp;&nbsp;' + Math.floor(trackBest()).toLocaleString() + ' m';
   }
   var btnEnd = document.getElementById('btnEnd');
+  var btnReset = document.getElementById('btnReset');
   window.__reStarted = function(mode){
-    running = true; lastMode = mode;
+    running = true;
     document.getElementById('menu').classList.add('hidden');
     document.getElementById('over').classList.add('hidden');
     btnEnd.style.display = 'block';
+    btnReset.style.display = 'block';
     if (matchMedia('(pointer: coarse)').matches) stabBtn.style.display = 'flex';
   };
   window.__reRunOver = function(dist, mode){
     running = false;
-    var b = bests(), isBest = dist > (b[String(mode)] || 0);
-    if (isBest) { b[String(mode)] = dist; try { localStorage.setItem('rampedEngineBests', JSON.stringify(b)); } catch(e){} }
+    var b = trackBest(), isBest = dist > b;
+    if (isBest) { try { localStorage.setItem('rampedEngineTrackBest', String(dist)); } catch(e){} b = dist; }
     document.getElementById('overStats').innerHTML =
-      Math.floor(dist).toLocaleString() + ' m &nbsp;·&nbsp; ' + (mode === 0 ? 'RAMP UP' : 'RAMP DOWN') +
-      (isBest ? '<br>NEW BEST' : '<br>best ' + Math.floor(b[String(mode)]).toLocaleString() + ' m');
+      Math.floor(dist).toLocaleString() + ' m &nbsp;·&nbsp; TRACK' +
+      (isBest ? '<br>NEW BEST' : '<br>best ' + Math.floor(b).toLocaleString() + ' m');
     document.getElementById('over').classList.remove('hidden');
     stabBtn.style.display = 'none';
     btnEnd.style.display = 'none';
+    btnReset.style.display = 'none';
     showBests();
   };
 
@@ -139,6 +145,7 @@
       document.getElementById('loading').classList.add('hidden');
       showBests();
       var distEl = document.querySelector('#hudDist .num'), spdEl = document.querySelector('#hudSpeed .num');
+      var rLatch = false;
       (function poll(){
         if (Module._re_get_dist) {
           distEl.textContent = Math.floor(Module._re_get_dist()).toLocaleString();
@@ -147,15 +154,18 @@
           var kp = (keys['ArrowDown']||keys['KeyS'] ? -1 : 0) + (keys['ArrowUp']||keys['KeyW'] ? 1 : 0);
           var s = pointers.size ? steer : ks, p = pointers.size ? pitch : kp;
           Module._re_set_input(s, p, (stab || keys['Space']) ? 1 : 0);
+          // R = reset car, edge-latched so a held key fires once
+          if (keys['KeyR'] && !rLatch) { rLatch = true; if (Module._re_reset_car) Module._re_reset_car(); }
+          if (!keys['KeyR']) rLatch = false;
         }
         requestAnimationFrame(poll);
       })();
     }
   };
   btnEnd.addEventListener('click', function(){ if (Module._re_end_run) Module._re_end_run(); });
-  document.getElementById('btnUp').addEventListener('click', function(){ Module._re_start(0); });
-  document.getElementById('btnDown').addEventListener('click', function(){ Module._re_start(1); });
-  document.getElementById('btnAgain').addEventListener('click', function(){ Module._re_start(lastMode); });
+  btnReset.addEventListener('click', function(){ if (Module._re_reset_car) Module._re_reset_car(); });
+  document.getElementById('btnStart').addEventListener('click', function(){ Module._re_start(0); });
+  document.getElementById('btnAgain').addEventListener('click', function(){ Module._re_start(0); });
   document.getElementById('btnMenu').addEventListener('click', function(){
     document.getElementById('over').classList.add('hidden');
     document.getElementById('menu').classList.remove('hidden');
