@@ -86,7 +86,7 @@ float shadowFactor(vec3 w, float ndotl){
     float sum = 0.0;
     for (int i = -1; i <= 1; i++)
         for (int j = -1; j <= 1; j++) {
-            float d = texture(uShadowMap, uvz.xy + vec2(float(i), float(j)) * texel).r;
+            float d = texture(uShadowMap, uvz.xy + vec2(float(i), float(j)) * texel * 1.5).r;
             sum += (uvz.z - bias <= d) ? 1.0 : 0.0;
         }
     return sum / 9.0;
@@ -214,18 +214,54 @@ static void pushBox(std::vector<float>& v, std::vector<unsigned int>& idx,
     }
 }
 
-// Procedural ribbon texture: slate surface, speckle noise, jade edge bands,
-// faint center dashes. Generated in code — no external assets.
+// Smooth value noise (interpolated lattice) + 4-octave fBm — the "more math"
+// surface for texture v2: no per-pixel hash speckle anywhere.
+static float vnoise2(float x, float y) {
+    float ix = std::floor(x), iy = std::floor(y);
+    float fx = x - ix, fy = y - iy;
+    float sx = fx * fx * (3.0f - 2.0f * fx), sy = fy * fy * (3.0f - 2.0f * fy);
+    float a = hash1(ix * 12.9898f + iy * 78.233f);
+    float b = hash1((ix + 1.0f) * 12.9898f + iy * 78.233f);
+    float c = hash1(ix * 12.9898f + (iy + 1.0f) * 78.233f);
+    float d = hash1((ix + 1.0f) * 12.9898f + (iy + 1.0f) * 78.233f);
+    return lerpf(lerpf(a, b, sx), lerpf(c, d, sx), sy);
+}
+static float fbm2(float x, float y) {
+    float v = 0.0f, amp = 0.5f, f = 1.0f;
+    for (int o = 0; o < 4; o++) { v += amp * vnoise2(x * f, y * f); amp *= 0.5f; f *= 2.03f; }
+    return v / 0.9375f; // normalize to ~0..1
+}
+// Procedural ribbon texture v2: 512x512 multi-octave asphalt, two tire-wear
+// lanes, anti-aliased jade edge bands + white pinstripes, soft-ended center
+// dashes. Generated in code — no external assets.
 static GLuint makeTrackTexture() {
-    const int S = 256;
+    const int S = 512;
     std::vector<unsigned char> px(S * S * 4);
+    auto stripe = [](float u, float center, float halfW, float soft) {
+        return 1.0f - smoothstepf(halfW - soft, halfW + soft, std::fabs(u - center));
+    };
     for (int y = 0; y < S; y++) for (int x = 0; x < S; x++) {
         float u = x / (float)S, vv = y / (float)S;
-        float n = hash1(x * 0.37f + y * 1.91f) * 0.08f + hash1(x * 0.11f - y * 0.53f) * 0.05f;
-        float r = 0.40f + n, g = 0.44f + n, b = 0.52f + n; // deep slate (multiplied by vertex/base color)
-        if (u < 0.020f || u > 0.980f) { r = 0.04f; g = 0.52f; b = 0.33f; }       // jade edge bands
-        else if (u < 0.032f || u > 0.968f) { r = 0.85f; g = 0.88f; b = 0.90f; }  // white pinstripe
-        if (std::fabs(u - 0.5f) < 0.006f && vv < 0.55f) { r = 0.88f; g = 0.89f; b = 0.84f; } // center dash
+        float n = fbm2(u * 22.0f, vv * 22.0f);                    // fine smooth grain
+        float patch = fbm2(u * 5.0f + 31.7f, vv * 5.0f + 11.3f);  // broad patchiness
+        float base = 0.44f + (n - 0.5f) * 0.13f + (patch - 0.5f) * 0.07f;
+        float r = base * 0.86f, g = base * 0.93f, b = base * 1.10f; // slate
+        // tire-wear lanes: two soft darker bands where the wheels actually run
+        float wear = std::exp(-std::pow((u - 0.30f) / 0.055f, 2.0f))
+                   + std::exp(-std::pow((u - 0.70f) / 0.055f, 2.0f));
+        float dk = 1.0f - 0.17f * wear;
+        r *= dk; g *= dk; b *= dk;
+        // jade edge bands, anti-aliased edges
+        float jade = (1.0f - smoothstepf(0.014f, 0.026f, u))
+                   + (1.0f - smoothstepf(0.014f, 0.026f, 1.0f - u));
+        jade = clampf(jade, 0.0f, 1.0f);
+        r = lerpf(r, 0.04f, jade); g = lerpf(g, 0.52f, jade); b = lerpf(b, 0.33f, jade);
+        // white pinstripes just inside the jade
+        float pin = std::max(stripe(u, 0.030f, 0.005f, 0.0035f), stripe(u, 0.970f, 0.005f, 0.0035f));
+        r = lerpf(r, 0.85f, pin); g = lerpf(g, 0.88f, pin); b = lerpf(b, 0.90f, pin);
+        // center dash, soft across and soft at the ends
+        float dash = stripe(u, 0.5f, 0.006f, 0.0025f) * (1.0f - smoothstepf(0.48f, 0.56f, vv));
+        r = lerpf(r, 0.88f, dash); g = lerpf(g, 0.89f, dash); b = lerpf(b, 0.84f, dash);
         unsigned char* p = &px[(y * S + x) * 4];
         p[0] = (unsigned char)(clampf(r, 0, 1) * 255); p[1] = (unsigned char)(clampf(g, 0, 1) * 255);
         p[2] = (unsigned char)(clampf(b, 0, 1) * 255); p[3] = 255;
@@ -305,10 +341,11 @@ static Mesh g_track;
 static int g_trackStartSeg = -100000;
 static void buildTrackWindow(int startSeg) {
     g_trackStartSeg = startSeg;
-    // Rows every SEG/2 (3 m) — half the old step — over the same ~1560 m window.
+    // Rows every SEG/4 (1.5 m) over the same ~1560 m window, so the rendered
+    // chords hug the analytic surface on curved kicker faces.
     // The mesh is render-only: physics reads trackY() directly, never the mesh.
-    const int ROWS = TRACK_SEGS * 2;
-    const float ROW_STEP = SEG * 0.5f;
+    const int ROWS = TRACK_SEGS * 4;
+    const float ROW_STEP = SEG * 0.25f;
     const float z0 = startSeg * SEG;
     std::vector<float> v; v.reserve((ROWS + 1) * 17 * 11);
     std::vector<unsigned int> idx;
@@ -455,11 +492,16 @@ struct Car {
     int stunts = 0;
 };
 static Car g_car;
+// Penetration instrument: max pre-resolution depth (m) the car has sunk below
+// the ribbon surface while over it, this run. The slab rule says this should
+// stay at substep-travel scale; tests/clip-test.js asserts < 0.6 m.
+static float g_clipMax = 0;
 static float g_steer = 0;      // -1..1 (JS input)
 static float g_pitchIn = 0;    // -1..1 (JS input, air only)
 static bool  g_stabilize = false;
 
 static void resetRun() {
+    g_clipMax = 0;
     g_car = Car();
     g_car.pos = {0, trackY(0, 2.0f) + 0.55f, 2.0f};
     g_car.vel = {0, 0, 10.0f};
@@ -515,7 +557,14 @@ static void stepPhysics(float dt) {
     // --- ground contact: solid slab, slide on contact, never phase through
     bool onRibbon = std::fabs(c.pos.x) <= HALF_W + 0.7f;
     float gy = onRibbon ? trackY(clampf(c.pos.x, -HALF_W, HALF_W), c.pos.z) : -1e9f;
-    if (onRibbon && c.pos.y - 0.55f <= gy && c.vel.y <= 2.0f) {
+    if (onRibbon) { // instrument: how deep are we BEFORE this substep resolves it?
+        float pen = gy - (c.pos.y - 0.55f);
+        if (pen > g_clipMax) g_clipMax = pen;
+    }
+    // NOTE: no vel.y gate here — an earlier port had `vel.y <= 2.0f`, which
+    // skipped contact for whole substeps while driving up steep kicker faces
+    // (vel.y >> 2) and let the car phase into the dome (George, Dec 23 2026).
+    if (onRibbon && c.pos.y - 0.55f <= gy) {
         Vec3 n = trackNormal(clampf(c.pos.x, -HALF_W, HALF_W), c.pos.z);
         c.pos.y = gy + 0.55f;
         float vn = c.vel.dot(n);
@@ -578,19 +627,74 @@ static void buildCarMeshes() {
         pushBox(v, idx, {0, 0.40f, 2.06f}, {0.70f, 0.06f, 0.03f}, {0.9f, 0.92f, 0.85f}, I); // headlight strip
         g_carBody.build(v, idx);
     }
-    {   // wheel: short cylinder from boxes (8-sided prism reads fine at speed)
+    {   // wheel: true cylinder, 28 radial segments — tread band, sidewall rings,
+        // and a spoked rim face on BOTH sides so the spin reads at speed.
+        // Local frame unchanged: circle in XY, radius 0.34, width along Z +-0.22.
         std::vector<float> v; std::vector<unsigned int> idx;
-        const int S = 10;
+        const int S = 28;
+        const float R = 0.34f, HW = 0.22f;
+        const Vec3 tread{0.05f, 0.05f, 0.055f};   // near-black rubber
+        const Vec3 sidewall{0.10f, 0.10f, 0.11f};
+        const Vec3 rim{0.55f, 0.57f, 0.60f};      // medium grey spokes
+        const Vec3 gap{0.16f, 0.17f, 0.19f};      // dark between spokes
+        const Vec3 hub{0.12f, 0.12f, 0.13f};
+        auto ringPt = [](float r, float a) { return Vec3{std::cos(a) * r, std::sin(a) * r, 0.0f}; };
+        // tread band: quads around the circumference, radial normals
         for (int i = 0; i < S; i++) {
             float a0 = i / (float)S * 6.28318f, a1 = (i + 1) / (float)S * 6.28318f;
-            Vec3 p0{std::cos(a0) * 0.34f, std::sin(a0) * 0.34f, 0}, p1{std::cos(a1) * 0.34f, std::sin(a1) * 0.34f, 0};
-            Vec3 n{(p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f, 0}; n = n.norm();
+            float am = (a0 + a1) * 0.5f;
+            Vec3 n{std::cos(am), std::sin(am), 0};
+            Vec3 p0 = ringPt(R, a0), p1 = ringPt(R, a1);
             unsigned int base = (unsigned int)(v.size() / 11);
-            pushVert(v, {p0.x, p0.y, -0.22f}, n, {0.08f, 0.08f, 0.09f}, 0, 0);
-            pushVert(v, {p1.x, p1.y, -0.22f}, n, {0.08f, 0.08f, 0.09f}, 0, 0);
-            pushVert(v, {p1.x, p1.y, 0.22f}, n, {0.08f, 0.08f, 0.09f}, 0, 0);
-            pushVert(v, {p0.x, p0.y, 0.22f}, n, {0.08f, 0.08f, 0.09f}, 0, 0);
+            pushVert(v, {p0.x, p0.y, -HW}, n, tread, 0, 0);
+            pushVert(v, {p1.x, p1.y, -HW}, n, tread, 0, 0);
+            pushVert(v, {p1.x, p1.y, HW}, n, tread, 0, 0);
+            pushVert(v, {p0.x, p0.y, HW}, n, tread, 0, 0);
             idx.insert(idx.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+        }
+        // caps on both sides: sidewall annulus (R -> 0.24), spoked rim ring
+        // (0.24 -> 0.07, vertex colors alternate 6 spokes / gaps), hub fan.
+        for (int side = 0; side < 2; side++) {
+            float zs = side == 0 ? -HW : HW;
+            float zn = side == 0 ? -1.0f : 1.0f;
+            Vec3 n{0, 0, zn};
+            float zo = zs + zn * 0.006f; // rim face a hair proud of the sidewall
+            for (int i = 0; i < S; i++) {
+                float a0 = i / (float)S * 6.28318f, a1 = (i + 1) / (float)S * 6.28318f;
+                Vec3 o0 = ringPt(R, a0), o1 = ringPt(R, a1);
+                Vec3 i0 = ringPt(0.24f, a0), i1 = ringPt(0.24f, a1);
+                unsigned int base = (unsigned int)(v.size() / 11);
+                pushVert(v, {o0.x, o0.y, zs}, n, sidewall, 0, 0);
+                pushVert(v, {o1.x, o1.y, zs}, n, sidewall, 0, 0);
+                pushVert(v, {i1.x, i1.y, zs}, n, sidewall, 0, 0);
+                pushVert(v, {i0.x, i0.y, zs}, n, sidewall, 0, 0);
+                if (side == 0) idx.insert(idx.end(), {base, base + 2, base + 1, base, base + 3, base + 2});
+                else idx.insert(idx.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+                // rim ring quad, colored by angle: 6 spokes
+                Vec3 m0 = ringPt(0.07f, a0), m1 = ringPt(0.07f, a1);
+                Vec3 c0 = std::fmod(a0 / 6.28318f * 6.0f, 1.0f) < 0.52f ? rim : gap;
+                Vec3 c1 = std::fmod(a1 / 6.28318f * 6.0f, 1.0f) < 0.52f ? rim : gap;
+                base = (unsigned int)(v.size() / 11);
+                pushVert(v, {i0.x, i0.y, zo}, n, c0, 0, 0);
+                pushVert(v, {i1.x, i1.y, zo}, n, c1, 0, 0);
+                pushVert(v, {m1.x, m1.y, zo}, n, c1, 0, 0);
+                pushVert(v, {m0.x, m0.y, zo}, n, c0, 0, 0);
+                if (side == 0) idx.insert(idx.end(), {base, base + 2, base + 1, base, base + 3, base + 2});
+                else idx.insert(idx.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+            }
+            // hub disc: triangle fan at r = 0.07
+            unsigned int center = (unsigned int)(v.size() / 11);
+            pushVert(v, {0, 0, zo}, n, hub, 0, 0);
+            unsigned int ringStart = (unsigned int)(v.size() / 11);
+            for (int i = 0; i < S; i++) {
+                Vec3 p = ringPt(0.07f, i / (float)S * 6.28318f);
+                pushVert(v, {p.x, p.y, zo}, n, hub, 0, 0);
+            }
+            for (int i = 0; i < S; i++) {
+                unsigned int r0 = ringStart + (unsigned)i, r1 = ringStart + (unsigned)((i + 1) % S);
+                if (side == 0) idx.insert(idx.end(), {center, r1, r0});
+                else idx.insert(idx.end(), {center, r0, r1});
+            }
         }
         g_wheel.build(v, idx);
     }
@@ -683,8 +787,16 @@ static void frame() {
         acc += std::min(dtMs, 100.0f) / 1000.0f;
         const float h = 1.0f / 120.0f;
         int n = 0;
-        while (acc >= h && n < 14) { stepPhysics(h); acc -= h; n++; }
-        if (n == 14) acc = 0;
+        // Per-substep travel is capped at ~0.5 m: at speed, the base 120 Hz
+        // step is subdivided (h_eff = min(h, 0.5/speed)) so a fast car can
+        // never tunnel through a kicker face between contact checks.
+        while (acc >= h && n < 60) {
+            float hEff = std::min(h, 0.5f / std::max(g_car.vel.len(), 1.0f));
+            stepPhysics(hEff);
+            acc -= hEff;
+            n++;
+        }
+        if (n == 60) acc = 0;
     }
     // menu attract mode: slow drift forward along the ribbon
     if (!g_running && g_car.dist == 0) {
@@ -717,13 +829,55 @@ static void frame() {
     Mat4 proj = Mat4::perspective(fov, W / (float)H, 0.1f, 9000.0f);
     Mat4 vp = proj * view;
 
+    // ---- wheel-sampled visual grounding (render only; physics untouched) --
+    // Seat the RENDER transform on four wheel contact samples of trackY() so
+    // the body follows crests and kicker faces instead of pivoting on its
+    // center point (which buried the nose and floated the tail). The blend
+    // weight fades with height above the surface: full physics transform by
+    // ~2.5 m up, so airborne behavior is exactly the physics transform.
+    static Vec3 g_rendPos{0, 0, 0};
+    static float g_rendPitch = 0, g_rendRoll = 0;
+    static bool g_rendInit = false;
+    Vec3 tPos = g_car.pos; float tPitch = g_car.pitch, tRoll = g_car.roll;
+    if (std::fabs(g_car.pos.x) <= HALF_W + 0.7f) {
+        float cx = clampf(g_car.pos.x, -HALF_W, HALF_W);
+        float surfC = trackY(cx, g_car.pos.z);
+        float height = (g_car.pos.y - 0.55f) - surfC;   // bottom clearance at center
+        float w = clampf(1.0f - std::max(height, 0.0f) / 2.5f, 0.0f, 1.0f);
+        if (w > 0.0f) {
+            static const float GX[4] = {-0.95f, 0.95f, -0.95f, 0.95f};
+            static const float GZ[4] = {1.35f, 1.35f, -1.35f, -1.35f};
+            float gh[4];
+            for (int i = 0; i < 4; i++)
+                gh[i] = trackY(clampf(g_car.pos.x + GX[i], -HALF_W, HALF_W), g_car.pos.z + GZ[i]);
+            float avg = (gh[0] + gh[1] + gh[2] + gh[3]) * 0.25f;
+            float frontAvg = (gh[0] + gh[1]) * 0.5f, backAvg = (gh[2] + gh[3]) * 0.5f;
+            float leftAvg = (gh[0] + gh[2]) * 0.5f, rightAvg = (gh[1] + gh[3]) * 0.5f;
+            Vec3 sPos{g_car.pos.x, avg + 0.55f, g_car.pos.z};
+            float sPitch = std::atan2(backAvg - frontAvg, 2.7f);       // same convention as the physics settle pitch
+            float sRoll = std::atan2(rightAvg - leftAvg, 1.9f)         // surface tilt across the track
+                        + (g_car.grounded ? g_car.roll : 0.0f);       // keep the steering lean while grounded
+            tPos = {g_car.pos.x, lerpf(g_car.pos.y, sPos.y, w), g_car.pos.z};
+            tPitch = lerpf(g_car.pitch, sPitch, w);
+            tRoll = lerpf(g_car.roll, sRoll, w);
+        }
+    }
+    if (!g_rendInit || (g_rendPos - tPos).len() > 5.0f) { // first frame / new-run teleport: snap
+        g_rendPos = tPos; g_rendPitch = tPitch; g_rendRoll = tRoll; g_rendInit = true;
+    } else { // smooth half-way each frame: stable, no oscillation
+        g_rendPos = {lerpf(g_rendPos.x, tPos.x, 0.5f), lerpf(g_rendPos.y, tPos.y, 0.5f), lerpf(g_rendPos.z, tPos.z, 0.5f)};
+        g_rendPitch = lerpf(g_rendPitch, tPitch, 0.5f);
+        g_rendRoll = lerpf(g_rendRoll, tRoll, 0.5f);
+    }
+    Mat4 carRend = Mat4::translate(g_rendPos) * Mat4::rotX(-g_rendPitch) * Mat4::rotZ(g_rendRoll);
+
     // ---- directional shadow map pass (before the main pass) ----------------
-    // Ortho frustum +-110 m around the car; casters: track + car. Receivers
+    // Ortho frustum +-85 m around the car; casters: track + car. Receivers
     // sample it in the lit shader (uShadowOn per draw). Menu attract included.
     {
         Vec3 lightPos = g_car.pos + g_sunDir * 320.0f;
         Mat4 lightView = Mat4::lookAt(lightPos, g_car.pos, {0, 1, 0});
-        Mat4 lightProj = makeOrtho(-110.0f, 110.0f, -110.0f, 110.0f, 1.0f, 700.0f);
+        Mat4 lightProj = makeOrtho(-85.0f, 85.0f, -85.0f, 85.0f, 1.0f, 700.0f);
         g_lightVP = lightProj * lightView;
         glBindFramebuffer(GL_FRAMEBUFFER, g_shadowFBO);
         glViewport(0, 0, SHADOW_RES, SHADOW_RES);
@@ -736,7 +890,7 @@ static void frame() {
             mesh.draw();
         };
         drawCaster(g_track, Mat4::identity());
-        Mat4 carRotS = Mat4::translate(g_car.pos) * Mat4::rotX(-g_car.pitch) * Mat4::rotZ(g_car.roll);
+        Mat4 carRotS = carRend; // shadow caster uses the same grounded transform as the visible car
         drawCaster(g_carBody, carRotS);
         static const float SWX[4] = {-0.95f, 0.95f, -0.95f, 0.95f};
         static const float SWZ[4] = {1.35f, 1.35f, -1.35f, -1.35f};
@@ -794,7 +948,7 @@ static void frame() {
     g_track.draw();
 
     // car (caster + receiver; the real shadow map replaces the old blob shadow)
-    Mat4 carRot = Mat4::translate(g_car.pos) * Mat4::rotX(-g_car.pitch) * Mat4::rotZ(g_car.roll);
+    Mat4 carRot = carRend;
     setLitUniforms(vp, carRot, {1, 1, 1}, 60.0f, 0.0f, 0, 1.0f);
     g_carBody.draw();
     // wheels
@@ -842,6 +996,7 @@ EMSCRIPTEN_KEEPALIVE void re_set_input(float steer, float pitch, int stab) {
     g_steer = clampf(-steer, -1, 1); g_pitchIn = clampf(pitch, -1, 1); g_stabilize = stab != 0;
 }
 EMSCRIPTEN_KEEPALIVE float re_get_dist() { return g_car.dist; }
+EMSCRIPTEN_KEEPALIVE float re_get_clip_max() { return g_clipMax; }
 EMSCRIPTEN_KEEPALIVE float re_get_x() { return g_car.pos.x; }
 EMSCRIPTEN_KEEPALIVE float re_get_speed() { return g_car.vel.len(); }
 EMSCRIPTEN_KEEPALIVE int re_get_running() { return g_running ? 1 : 0; }
@@ -876,6 +1031,17 @@ int main() {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     cacheUniformLocations();
     g_trackTex = makeTrackTexture();
+    // Anisotropic filtering for the track texture: the ribbon is seen at
+    // grazing angles everywhere, so this is where the sharpness lives.
+    // WebGL2 exposes it as EXT_texture_filter_anisotropic (tokens 0x84FE/0x84FF).
+    if (emscripten_webgl_enable_extension(ctx, "EXT_texture_filter_anisotropic")) {
+        GLfloat maxAniso = 0;
+        glGetFloatv(0x84FF /*GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT*/, &maxAniso);
+        if (maxAniso > 1.0f) {
+            glBindTexture(GL_TEXTURE_2D, g_trackTex);
+            glTexParameterf(GL_TEXTURE_2D, 0x84FE /*GL_TEXTURE_MAX_ANISOTROPY_EXT*/, std::min(8.0f, maxAniso));
+        }
+    }
     g_blobTex = makeBlobTexture();
     g_sky = makeSky();
     g_mtnFar = makeMountainRing(3400.0f, 900.0f, 7.3f, {0.45f, 0.52f, 0.64f}, {0.62f, 0.68f, 0.78f});
