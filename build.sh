@@ -7,7 +7,7 @@ mkdir -p build web
 emcc src/main.cpp -o web/engine.js \
   -std=c++17 -O2 \
   -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 \
-  -sEXPORTED_FUNCTIONS='["_main","_re_start","_re_set_input","_re_get_dist","_re_get_speed","_re_get_running"]' \
+  -sEXPORTED_FUNCTIONS='["_main","_re_start","_re_set_input","_re_get_dist","_re_get_x","_re_get_speed","_re_get_running"]' \
   -sEXPORTED_RUNTIME_METHODS='["ccall"]' \
   -sALLOW_MEMORY_GROWTH=1 \
   -sENVIRONMENT=web \

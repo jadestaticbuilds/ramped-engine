@@ -832,9 +832,17 @@ EMSCRIPTEN_KEEPALIVE void re_start(int mode) {
     js_started(mode);
 }
 EMSCRIPTEN_KEEPALIVE void re_set_input(float steer, float pitch, int stab) {
-    g_steer = clampf(steer, -1, 1); g_pitchIn = clampf(pitch, -1, 1); g_stabilize = stab != 0;
+    // STEERING SIGN (George's phone verdict, Dec 23 2026: "I turn left when I
+    // try to turn right — it's inverted"). The camera looks along +Z with Y up
+    // in a right-handed world, so screen-right is world -X. The page sends
+    // steer=+1 for RIGHT (drag right / ArrowRight); negating here, at the one
+    // input boundary, makes +steer = screen-right for ground drive, air
+    // steering, air roll and the ground lean all at once. Locked in by
+    // tests/steer-test.js, which fails on the un-flipped build.
+    g_steer = clampf(-steer, -1, 1); g_pitchIn = clampf(pitch, -1, 1); g_stabilize = stab != 0;
 }
 EMSCRIPTEN_KEEPALIVE float re_get_dist() { return g_car.dist; }
+EMSCRIPTEN_KEEPALIVE float re_get_x() { return g_car.pos.x; }
 EMSCRIPTEN_KEEPALIVE float re_get_speed() { return g_car.vel.len(); }
 EMSCRIPTEN_KEEPALIVE int re_get_running() { return g_running ? 1 : 0; }
 }
