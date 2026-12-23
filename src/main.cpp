@@ -231,37 +231,43 @@ static float fbm2(float x, float y) {
     for (int o = 0; o < 4; o++) { v += amp * vnoise2(x * f, y * f); amp *= 0.5f; f *= 2.03f; }
     return v / 0.9375f; // normalize to ~0..1
 }
-// Procedural ribbon texture v2: 512x512 multi-octave asphalt, two tire-wear
-// lanes, anti-aliased jade edge bands + white pinstripes, soft-ended center
-// dashes. Generated in code — no external assets.
+// Procedural ribbon texture v3 — Hot Wheels orange plastic (George, Dec 23
+// 2026). 512x512, value-noise shading. u spans the full profile width
+// including skirts (u = (x + 9.6) / 19.2), so the wall bands sit at
+// u ~ 0.052-0.135 and 0.865-0.948 and the floor between them. Paint zones
+// are computed in track-x units: vivid orange floor with transverse rib
+// shading (one texture tile = 12 m of track, ribs every 0.5 m -> 24 per
+// tile) and a darker center groove seam; walls a deeper orange; the top
+// rail a pale stripe; the outer skirt darkest. Generated in code.
 static GLuint makeTrackTexture() {
     const int S = 512;
     std::vector<unsigned char> px(S * S * 4);
-    auto stripe = [](float u, float center, float halfW, float soft) {
-        return 1.0f - smoothstepf(halfW - soft, halfW + soft, std::fabs(u - center));
-    };
     for (int y = 0; y < S; y++) for (int x = 0; x < S; x++) {
         float u = x / (float)S, vv = y / (float)S;
+        float tx = u * 19.2f - 9.6f;                 // texture x in track metres
+        float ax = std::fabs(tx);
         float n = fbm2(u * 22.0f, vv * 22.0f);                    // fine smooth grain
         float patch = fbm2(u * 5.0f + 31.7f, vv * 5.0f + 11.3f);  // broad patchiness
-        float base = 0.44f + (n - 0.5f) * 0.13f + (patch - 0.5f) * 0.07f;
-        float r = base * 0.86f, g = base * 0.93f, b = base * 1.10f; // slate
-        // tire-wear lanes: two soft darker bands where the wheels actually run
-        float wear = std::exp(-std::pow((u - 0.30f) / 0.055f, 2.0f))
-                   + std::exp(-std::pow((u - 0.70f) / 0.055f, 2.0f));
-        float dk = 1.0f - 0.17f * wear;
-        r *= dk; g *= dk; b *= dk;
-        // jade edge bands, anti-aliased edges
-        float jade = (1.0f - smoothstepf(0.014f, 0.026f, u))
-                   + (1.0f - smoothstepf(0.014f, 0.026f, 1.0f - u));
-        jade = clampf(jade, 0.0f, 1.0f);
-        r = lerpf(r, 0.04f, jade); g = lerpf(g, 0.52f, jade); b = lerpf(b, 0.33f, jade);
-        // white pinstripes just inside the jade
-        float pin = std::max(stripe(u, 0.030f, 0.005f, 0.0035f), stripe(u, 0.970f, 0.005f, 0.0035f));
-        r = lerpf(r, 0.85f, pin); g = lerpf(g, 0.88f, pin); b = lerpf(b, 0.90f, pin);
-        // center dash, soft across and soft at the ends
-        float dash = stripe(u, 0.5f, 0.006f, 0.0025f) * (1.0f - smoothstepf(0.48f, 0.56f, vv));
-        r = lerpf(r, 0.88f, dash); g = lerpf(g, 0.89f, dash); b = lerpf(b, 0.84f, dash);
+        float shade = 0.93f + (n - 0.5f) * 0.09f + (patch - 0.5f) * 0.05f;
+        // transverse ribs across the floor (fade out on the walls)
+        float ph = std::fmod(vv * 24.0f, 1.0f);
+        float ribD = std::min(ph, 1.0f - ph);
+        float rib = 0.93f + 0.07f * smoothstepf(0.02f, 0.16f, ribD);
+        shade *= lerpf(rib, 1.0f, smoothstepf(6.9f, 7.3f, ax));
+        // floor: vivid Hot Wheels orange (#f96d00 family)
+        float r = 0.976f * shade, g = 0.427f * shade, b = 0.02f * shade;
+        // walls: deeper orange
+        float wallM = smoothstepf(6.9f, 7.1f, ax) * (1.0f - smoothstepf(8.55f, 8.65f, ax));
+        r = lerpf(r, 0.80f * shade, wallM); g = lerpf(g, 0.30f * shade, wallM); b = lerpf(b, 0.015f * shade, wallM);
+        // top rail: pale stripe on the outermost part of the wall band
+        float railM = smoothstepf(8.38f, 8.44f, ax) * (1.0f - smoothstepf(8.58f, 8.64f, ax));
+        r = lerpf(r, 1.0f, railM); g = lerpf(g, 0.83f, railM); b = lerpf(b, 0.58f, railM);
+        // outer face + skirt: darkest orange, in shadow under the rail
+        float skirtM = smoothstepf(8.60f, 8.70f, ax);
+        r = lerpf(r, 0.45f * shade, skirtM); g = lerpf(g, 0.18f * shade, skirtM); b = lerpf(b, 0.02f * shade, skirtM);
+        // center groove seam (the Hot Wheels slot), soft-edged
+        float groove = 1.0f - smoothstepf(0.02f, 0.055f, ax);
+        r = lerpf(r, 0.50f * shade, groove * 0.85f); g = lerpf(g, 0.20f * shade, groove * 0.85f); b = lerpf(b, 0.01f, groove * 0.85f);
         unsigned char* p = &px[(y * S + x) * 4];
         p[0] = (unsigned char)(clampf(r, 0, 1) * 255); p[1] = (unsigned char)(clampf(g, 0, 1) * 255);
         p[2] = (unsigned char)(clampf(b, 0, 1) * 255); p[3] = 255;
@@ -311,9 +317,22 @@ static float baseY(float z) { return grade() * z + undulation(z); }
 static bool isKicker(int seg) { return seg >= 4 && (seg % 7) == 3; }
 static float kickerLean(int seg) { return (hash1((float)seg * 3.17f) - 0.5f) * 2.0f * 0.85f; } // -0.85..0.85
 static float kickerHeight(int seg) { return 2.6f + hash1((float)seg * 1.71f) * 1.6f; }
+// Hot Wheels channel wall (George, Dec 23 2026): beyond the floor edge the
+// surface rises along a banked curve to a 2.2 m wall top at |x| = 8.1, held
+// to the ribbon edge 8.6. pow(smoothstep, 1.5) keeps the foot gentle (flat
+// tangent at the floor) and the top half steep, and is C1 at both ends so
+// trackNormal() stays sane across the bank.
+static const float RIBBON_EDGE = 8.6f;   // |x| of the wall top outer edge
+static const float WALL_H = 2.2f;
+static float wallHeight(float ax) {
+    float t = clampf((ax - HALF_W) / 1.1f, 0.0f, 1.0f);
+    float s = t * t * (3.0f - 2.0f * t);
+    return WALL_H * std::pow(s, 1.5f);
+}
 // Full surface height of the ribbon at (x,z); kicker dome spans its segment plus a blend.
 static float trackY(float x, float z) {
     float y = baseY(z);
+    float xc = clampf(x, -HALF_W, HALF_W); // kicker/lean terms live on the floor only
     float sf = z / SEG;
     int seg = (int)std::floor(sf);
     for (int s = seg - 1; s <= seg + 1; s++) {
@@ -324,8 +343,9 @@ static float trackY(float x, float z) {
         dome = std::pow(dome, 1.4f);
         float edge = smoothstepf(-0.25f, 0.05f, t) * (1.0f - smoothstepf(0.95f, 1.25f, t));
         y += kickerHeight(s) * dome * edge;
-        y += kickerLean(s) * (x / HALF_W) * dome * edge * 2.2f;  // the lean that walks you sideways
+        y += kickerLean(s) * (xc / HALF_W) * dome * edge * 2.2f;  // the lean that walks you sideways
     }
+    y += wallHeight(std::fabs(x)); // the channel wall rides the grade and the kickers too
     return y;
 }
 static Vec3 trackNormal(float x, float z) {
@@ -347,37 +367,50 @@ static void buildTrackWindow(int startSeg) {
     const int ROWS = TRACK_SEGS * 4;
     const float ROW_STEP = SEG * 0.25f;
     const float z0 = startSeg * SEG;
-    std::vector<float> v; v.reserve((ROWS + 1) * 17 * 11);
+    std::vector<float> v; v.reserve((ROWS + 1) * 27 * 11);
     std::vector<unsigned int> idx;
-    // cross-section: 13 points; the lip rises progressively (smoothstep) across
-    // the outer points instead of two flat steps.
-    static const float XS[13] = {-8.6f, -8.05f, -7.6f, -7.0f, -4.7f, -2.35f, 0.0f, 2.35f, 4.7f, 7.0f, 7.6f, 8.05f, 8.6f};
+    // Cross-section of the Hot Wheels channel, 23 points: outer skirt, wall
+    // outer face, rounded top rail (8.6 -> 8.88), wall inner face sampled up
+    // the bank, flat floor between the wall bases. Every point with |x| <= 8.6
+    // sits at y = trackY(x, z) EXACTLY — the visible wall is the physics wall.
+    // Beyond the rail, heights hang off the rail-top height at the same z.
+    static const float XS[23] = {-9.60f, -9.30f, -8.88f, -8.60f, -8.40f, -8.05f, -7.70f, -7.35f, -7.00f, -4.70f, -2.35f, 0.0f,
+                                  2.35f, 4.70f, 7.00f, 7.35f, 7.70f, 8.05f, 8.40f, 8.60f, 8.88f, 9.30f, 9.60f};
+    static const int NX = 23;
     for (int i = 0; i <= ROWS; i++) {
         float z = z0 + i * ROW_STEP;
-        for (int k = 0; k < 13; k++) {
+        float railY = trackY(RIBBON_EDGE, z); // wall-top height at this z (same both sides)
+        for (int k = 0; k < NX; k++) {
             float x = XS[k];
-            float lip = 1.15f * smoothstepf(7.0f, 8.6f, std::fabs(x));
-            float y = trackY(clampf(x, -HALF_W, HALF_W), z) + lip;
-            Vec3 n = trackNormal(clampf(x, -HALF_W, HALF_W), z); // every top vertex, lips included
-            Vec3 c = (std::fabs(x) > 7.0f) ? Vec3{0.85f, 0.9f, 0.95f} : Vec3{1, 1, 1};
-            pushVert(v, {x, y, z}, n, c, (x + 8.6f) / 17.2f, z / SEG * 0.5f);
+            float ax = std::fabs(x);
+            float y; Vec3 n;
+            if (ax <= RIBBON_EDGE) {
+                y = trackY(x, z);
+                n = trackNormal(x, z); // every top vertex at its own x, wall included
+            } else { // rail cap, outer face, skirt: hang off the rail height
+                float drop = (ax <= 8.88f) ? 0.10f : (ax <= 9.30f ? 1.35f : 2.90f);
+                y = railY - drop;
+                Vec3 tn = trackNormal(std::copysign(RIBBON_EDGE, x), z);
+                n = Vec3{std::copysign(0.85f, x), 0.30f, tn.z}.norm(); // tilted outward, keeps the z slope
+            }
+            pushVert(v, {x, y, z}, n, {1, 1, 1}, (x + 9.6f) / 19.2f, z / SEG * 0.5f);
         }
         if (i > 0) {
-            int a = (i - 1) * 13, b = i * 13;
-            for (int k = 0; k < 12; k++)
+            int a = (i - 1) * NX, b = i * NX;
+            for (int k = 0; k < NX - 1; k++)
                 idx.insert(idx.end(), {(unsigned)(a + k), (unsigned)(b + k), (unsigned)(b + k + 1),
                                        (unsigned)(a + k), (unsigned)(b + k + 1), (unsigned)(a + k + 1)});
         }
     }
-    // slab sides + underside (solid slab: the car can see the edge it slides on)
+    // slab sides + underside below the skirt (solid slab: the car can see the edge it slides on)
     int sideBase = (int)(v.size() / 11);
     for (int i = 0; i <= ROWS; i++) {
         float z = z0 + i * ROW_STEP;
         for (int s = 0; s < 2; s++) {
-            float x = s == 0 ? -8.6f : 8.6f;
-            float yt = trackY(clampf(x, -HALF_W, HALF_W), z) + 1.15f;
-            pushVert(v, {x, yt, z}, {s == 0 ? -1.0f : 1.0f, 0, 0}, {0.45f, 0.5f, 0.58f}, 0, z / SEG * 0.5f);
-            pushVert(v, {x, yt - 3.2f, z}, {s == 0 ? -1.0f : 1.0f, 0, 0}, {0.30f, 0.34f, 0.42f}, 0, z / SEG * 0.5f);
+            float x = s == 0 ? -9.6f : 9.6f;
+            float yt = trackY(RIBBON_EDGE, z) - 2.90f; // meets the skirt's bottom point
+            pushVert(v, {x, yt, z}, {s == 0 ? -1.0f : 1.0f, 0, 0}, {0.45f, 0.5f, 0.58f}, s == 0 ? 0.0f : 1.0f, z / SEG * 0.5f);
+            pushVert(v, {x, yt - 2.0f, z}, {s == 0 ? -1.0f : 1.0f, 0, 0}, {0.30f, 0.34f, 0.42f}, s == 0 ? 0.0f : 1.0f, z / SEG * 0.5f);
         }
         if (i > 0) {
             int a = sideBase + (i - 1) * 4, b = sideBase + i * 4;
@@ -496,12 +529,16 @@ static Car g_car;
 // the ribbon surface while over it, this run. The slab rule says this should
 // stay at substep-travel scale; tests/clip-test.js asserts < 0.6 m.
 static float g_clipMax = 0;
+static float g_maxXLow = 0;      // max |x| while grounded / below the wall top
+static float g_outsideDepth = 0; // deepest below floor level while off-ribbon
 static float g_steer = 0;      // -1..1 (JS input)
 static float g_pitchIn = 0;    // -1..1 (JS input, air only)
 static bool  g_stabilize = false;
 
 static void resetRun() {
     g_clipMax = 0;
+    g_maxXLow = 0;
+    g_outsideDepth = 0;
     g_car = Car();
     g_car.pos = {0, trackY(0, 2.0f) + 0.55f, 2.0f};
     g_car.vel = {0, 0, 10.0f};
@@ -519,23 +556,50 @@ static void stepPhysics(float dt) {
     float engineA = c.grounded ? 13.0f : 2.0f;
     float softCap = 175.0f;
     if (c.vel.z < softCap) acc.z += engineA * (1.0f - c.vel.z / (softCap * 1.25f));
-    // steering
+    // Steering overhaul (George, Dec 23 2026: "slow to change directions"):
+    // much stronger force AND much stronger lateral grip so direction changes
+    // bite immediately instead of wallowing; authority tapers with speed so
+    // it stays calm at 170 m/s. Air authority unchanged except the taper.
+    float steerTaper = clampf(1.2f - 0.0035f * c.vel.len(), 0.5f, 1.0f);
     if (c.grounded) {
-        acc.x += g_steer * 26.0f;
-        acc.x += -c.vel.x * 0.55f; // lateral grip
+        acc.x += g_steer * 44.0f * steerTaper;
+        acc.x += -c.vel.x * 1.4f; // lateral grip
     } else {
-        acc.x += g_steer * 7.5f;   // air steering: same hands, gentler authority
+        acc.x += g_steer * 7.5f * steerTaper;   // air steering: same hands, gentler authority
         acc.x += -c.vel.x * 0.08f;
     }
     c.vel += acc * dt;
 
     // --- air orientation + stunt accounting
     if (!c.grounded) {
-        float pitchRate = g_pitchIn * 2.6f;
-        float rollRate = g_steer * 2.2f;
-        if (g_stabilize) { // hold-to-stabilize glide: damp rotation, stretch the fall
-            c.pitch *= (1.0f - 3.2f * dt); c.roll *= (1.0f - 3.2f * dt);
-            pitchRate *= 0.25f; rollRate *= 0.25f;
+        float pitchRate = g_pitchIn * 4.3f;   // was 2.6 — flips were too slow to level out of
+        float rollRate = g_steer * 3.6f;      // was 2.2
+        if (g_stabilize) {
+            // STABILIZE = ACTIVE LEVELER (George, Dec 23 2026: "hard to flip
+            // the car so it's level"). While held, each axis with NO manual
+            // input rotates toward the landing attitude of the surface below
+            // at up to 3.2 rad/s, shortest arc (nearest 2pi equivalent, so a
+            // car mid-flip levels the short way). An axis WITH input is left
+            // entirely to that input. Gravity softening lives in the forces.
+            float cx = clampf(c.pos.x, -HALF_W, HALF_W); // level to the floor, never to the wall
+            if (std::fabs(g_pitchIn) < 0.05f) {
+                pitchRate = 0.0f;
+                float pitchTarget = std::atan2(trackY(cx, c.pos.z - 1.2f) - trackY(cx, c.pos.z + 1.2f), 2.4f);
+                float goal = pitchTarget + 6.28318f * std::round((c.pitch - pitchTarget) / 6.28318f);
+                c.pitch += clampf(goal - c.pitch, -3.2f * dt, 3.2f * dt);
+            }
+            if (std::fabs(g_steer) < 0.05f) {
+                rollRate = 0.0f;
+                Vec3 n = trackNormal(cx, c.pos.z);
+                // Sign: the render grounding levels roll with
+                // atan2(rightAvg - leftAvg) (surface higher at +x -> positive
+                // roll); trackNormal has n.x = -dY/dx, so the same tilt in
+                // normal form is atan2(-n.x, n.y). Using +n.x would level
+                // the car AGAINST the slope.
+                float rollTarget = std::atan2(-n.x, n.y);
+                float goal = rollTarget + 6.28318f * std::round((c.roll - rollTarget) / 6.28318f);
+                c.roll += clampf(goal - c.roll, -3.2f * dt, 3.2f * dt);
+            }
         }
         c.pitch += pitchRate * dt; c.roll += rollRate * dt;
         c.pitchAccum += pitchRate * dt; c.rollAccum += rollRate * dt;
@@ -554,9 +618,12 @@ static void stepPhysics(float dt) {
     c.pos += c.vel * dt;
     c.wheelSpin += c.vel.z * dt / 0.34f;
 
-    // --- ground contact: solid slab, slide on contact, never phase through
-    bool onRibbon = std::fabs(c.pos.x) <= HALF_W + 0.7f;
-    float gy = onRibbon ? trackY(clampf(c.pos.x, -HALF_W, HALF_W), c.pos.z) : -1e9f;
+    // --- ground contact: solid slab, slide on contact, never phase through.
+    // The surface now includes the channel wall, so contact samples the real
+    // x out to the ribbon edge: pressing into the bank rides it up and the
+    // tilted normal slides the car along it, like the floor but sideways.
+    bool onRibbon = std::fabs(c.pos.x) <= RIBBON_EDGE;
+    float gy = onRibbon ? trackY(clampf(c.pos.x, -RIBBON_EDGE, RIBBON_EDGE), c.pos.z) : -1e9f;
     if (onRibbon) { // instrument: how deep are we BEFORE this substep resolves it?
         float pen = gy - (c.pos.y - 0.55f);
         if (pen > g_clipMax) g_clipMax = pen;
@@ -565,7 +632,7 @@ static void stepPhysics(float dt) {
     // skipped contact for whole substeps while driving up steep kicker faces
     // (vel.y >> 2) and let the car phase into the dome (George, Dec 23 2026).
     if (onRibbon && c.pos.y - 0.55f <= gy) {
-        Vec3 n = trackNormal(clampf(c.pos.x, -HALF_W, HALF_W), c.pos.z);
+        Vec3 n = trackNormal(clampf(c.pos.x, -RIBBON_EDGE, RIBBON_EDGE), c.pos.z);
         c.pos.y = gy + 0.55f;
         float vn = c.vel.dot(n);
         if (vn < 0) c.vel -= n * vn;      // remove only the into-surface part: slide, don't stop
@@ -581,13 +648,55 @@ static void stepPhysics(float dt) {
     } else {
         c.grounded = false;
     }
+
+    // --- wall containment (George, Dec 23 2026: walls catch EVERYTHING).
+    // While the car is grounded, or flying with its bottom below the catch
+    // ceiling (wall top + 10 m — the wall's invisible catch-fence), the
+    // channel always catches it: clamp at |x| = 8.35 and kill only the
+    // outward velocity, so it slides along the wall. Only a car flying
+    // ABOVE the catch ceiling is unclamped, and the catch below drops it
+    // back in the moment it descends toward the track outside the walls.
+    // Runs after contact resolution so it never fights the ground slide
+    // on the bank.
+    {
+        float ceilY = trackY(0.0f, c.pos.z) + WALL_H + 10.0f;
+        if (c.grounded || (c.pos.y - 0.55f) < ceilY) {
+            if (c.pos.x > 8.35f) { c.pos.x = 8.35f; if (c.vel.x > 0) c.vel.x = 0.0f; }
+            else if (c.pos.x < -8.35f) { c.pos.x = -8.35f; if (c.vel.x < 0) c.vel.x = 0.0f; }
+        }
+    }
     if (c.pos.z > c.dist) c.dist = c.pos.z;
 
-    // --- run end: only when flying back is impossible (fallen far below the ribbon)
-    float floorY = baseY(c.pos.z) - 55.0f;
-    if (c.pos.y < floorY) {
-        g_running = false;
-        js_runover(c.dist, g_mode);
+    // --- walls catch everything (George, Dec 23 2026): a run NEVER ends
+    // from a fall. If the car escapes the channel and drops away — off the
+    // side and below the surface, or fallen deep in any case — drop it back
+    // in over the center at the same z, keeping most of its forward speed.
+    // Runs now end only through re_end_run() (the END RUN button).
+    if (g_running) {
+        float surfZ = trackY(0.0f, c.pos.z);
+        // containment instruments (tests read these; race-free, per-substep)
+        if (c.grounded || (c.pos.y - 0.55f) < surfZ + WALL_H - 0.15f) {
+            float ax = std::fabs(c.pos.x);
+            if (ax > g_maxXLow) g_maxXLow = ax;
+        }
+        if (std::fabs(c.pos.x) > RIBBON_EDGE) {
+            float depth = surfZ - (c.pos.y - 0.55f);
+            if (depth > g_outsideDepth) g_outsideDepth = depth;
+        }
+        bool escaped = std::fabs(c.pos.x) > RIBBON_EDGE && c.pos.y < surfZ - 4.0f;
+        bool deepFall = c.pos.y < surfZ - 55.0f;
+        // descending back into the catch zone while outside the walls:
+        // caught at the ceiling, never allowed to fall outside the track
+        bool reentry = std::fabs(c.pos.x) > RIBBON_EDGE && c.vel.y < 0.0f &&
+                       (c.pos.y - 0.55f) < surfZ + WALL_H + 10.0f;
+        if (escaped || deepFall || reentry) {
+            float fwd = std::max(c.vel.z * 0.55f, 20.0f);
+            c.pos = {0.0f, surfZ + 3.0f, c.pos.z};
+            c.vel = {0.0f, -2.0f, fwd};
+            c.pitch = c.roll = c.pitchAccum = c.rollAccum = 0.0f;
+            c.grounded = false; c.airTime = 0; c.stunts = 0;
+            callout("BACK ON TRACK");
+        }
     }
     // --- slide the track window
     int seg = (int)std::floor(c.pos.z / SEG);
@@ -822,8 +931,8 @@ static void frame() {
     Vec3 back = g_car.pos - Vec3{clampf(g_car.vel.x * 0.14f, -3.5f, 3.5f), 0, 8.4f};
     Vec3 desired = {lerpf(back.x, g_car.pos.x, 0.35f), g_car.pos.y + 3.0f, g_car.pos.z - 8.4f};
     g_camPos = (g_camPos.len() == 0) ? desired : Vec3{lerpf(g_camPos.x, desired.x, 0.12f), lerpf(g_camPos.y, desired.y, 0.10f), lerpf(g_camPos.z, desired.z, 0.22f)};
-    float groundAtCam = trackY(clampf(g_camPos.x, -HALF_W, HALF_W), g_camPos.z);
-    if (std::fabs(g_camPos.x) <= HALF_W + 0.7f && g_camPos.y < groundAtCam + 1.1f) g_camPos.y = groundAtCam + 1.1f;
+    float groundAtCam = trackY(clampf(g_camPos.x, -RIBBON_EDGE, RIBBON_EDGE), g_camPos.z);
+    if (std::fabs(g_camPos.x) <= RIBBON_EDGE + 0.7f && g_camPos.y < groundAtCam + 1.1f) g_camPos.y = groundAtCam + 1.1f;
     g_camTarget = g_car.pos + Vec3{g_car.vel.x * 0.05f, 0.7f, 6.0f};
     Mat4 view = Mat4::lookAt(g_camPos, g_camTarget, {0, 1, 0});
     Mat4 proj = Mat4::perspective(fov, W / (float)H, 0.1f, 9000.0f);
@@ -839,8 +948,8 @@ static void frame() {
     static float g_rendPitch = 0, g_rendRoll = 0;
     static bool g_rendInit = false;
     Vec3 tPos = g_car.pos; float tPitch = g_car.pitch, tRoll = g_car.roll;
-    if (std::fabs(g_car.pos.x) <= HALF_W + 0.7f) {
-        float cx = clampf(g_car.pos.x, -HALF_W, HALF_W);
+    if (std::fabs(g_car.pos.x) <= RIBBON_EDGE + 0.7f) {
+        float cx = clampf(g_car.pos.x, -RIBBON_EDGE, RIBBON_EDGE);
         float surfC = trackY(cx, g_car.pos.z);
         float height = (g_car.pos.y - 0.55f) - surfC;   // bottom clearance at center
         float w = clampf(1.0f - std::max(height, 0.0f) / 2.5f, 0.0f, 1.0f);
@@ -849,7 +958,7 @@ static void frame() {
             static const float GZ[4] = {1.35f, 1.35f, -1.35f, -1.35f};
             float gh[4];
             for (int i = 0; i < 4; i++)
-                gh[i] = trackY(clampf(g_car.pos.x + GX[i], -HALF_W, HALF_W), g_car.pos.z + GZ[i]);
+                gh[i] = trackY(clampf(g_car.pos.x + GX[i], -RIBBON_EDGE, RIBBON_EDGE), g_car.pos.z + GZ[i]);
             float avg = (gh[0] + gh[1] + gh[2] + gh[3]) * 0.25f;
             float frontAvg = (gh[0] + gh[1]) * 0.5f, backAvg = (gh[2] + gh[3]) * 0.5f;
             float leftAvg = (gh[0] + gh[2]) * 0.5f, rightAvg = (gh[1] + gh[3]) * 0.5f;
@@ -943,8 +1052,9 @@ static void frame() {
         setLitUniforms(vp, sm2, {0.60f, 0.66f, 0.76f}, 0.0f, 0.0f, 0);
         sea.draw();
     }
-    // ribbon (shadow receiver)
-    setLitUniforms(vp, I, {0.60f, 0.66f, 0.76f}, 9.0f, 0.9f, g_trackTex, 1.0f);
+    // ribbon (shadow receiver) — white base so the Hot Wheels orange texture
+    // reads true (the old slate tint was for the grey asphalt paint).
+    setLitUniforms(vp, I, {1.0f, 1.0f, 1.0f}, 9.0f, 0.9f, g_trackTex, 1.0f);
     g_track.draw();
 
     // car (caster + receiver; the real shadow map replaces the old blob shadow)
@@ -995,9 +1105,22 @@ EMSCRIPTEN_KEEPALIVE void re_set_input(float steer, float pitch, int stab) {
     // tests/steer-test.js, which fails on the un-flipped build.
     g_steer = clampf(-steer, -1, 1); g_pitchIn = clampf(pitch, -1, 1); g_stabilize = stab != 0;
 }
+EMSCRIPTEN_KEEPALIVE void re_end_run() {
+    // The only way a run ends now (walls catch everything): the page's
+    // END RUN button. Goes through the exact existing run-over path.
+    if (!g_running) return;
+    g_running = false;
+    js_runover(g_car.dist, g_mode);
+}
+EMSCRIPTEN_KEEPALIVE void re_debug_set_vel(float x, float y, float z) {
+    g_car.vel = {x, y, z}; // test-only: tests fling the car out to prove the catch; the page never calls this
+}
 EMSCRIPTEN_KEEPALIVE float re_get_dist() { return g_car.dist; }
 EMSCRIPTEN_KEEPALIVE float re_get_clip_max() { return g_clipMax; }
 EMSCRIPTEN_KEEPALIVE float re_get_x() { return g_car.pos.x; }
+EMSCRIPTEN_KEEPALIVE float re_get_y() { return g_car.pos.y; }
+EMSCRIPTEN_KEEPALIVE float re_get_max_x_low() { return g_maxXLow; }
+EMSCRIPTEN_KEEPALIVE float re_get_outside_depth() { return g_outsideDepth; }
 EMSCRIPTEN_KEEPALIVE float re_get_speed() { return g_car.vel.len(); }
 EMSCRIPTEN_KEEPALIVE int re_get_running() { return g_running ? 1 : 0; }
 }
