@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>RAMPED — Custom Engine Experiment</title>
+<meta name="description" content="Ramped rebuilt on a small custom game engine written in C++ and compiled to WebAssembly. Two endless ramps in the sky.">
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; }
+  html, body { width:100%; height:100%; overflow:hidden; background:#0b1220; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  #canvas { position:fixed; inset:0; width:100%; height:100%; display:block; touch-action:none; }
+  .hud { position:fixed; z-index:5; color:#fff; text-shadow:0 1px 8px rgba(10,20,40,.55); pointer-events:none; }
+  #hudDist { top:calc(10px + env(safe-area-inset-top)); left:16px; }
+  #hudDist .num { font-size:34px; font-weight:800; letter-spacing:.5px; line-height:1; }
+  #hudDist .lab { font-size:11px; font-weight:600; opacity:.85; letter-spacing:2px; margin-top:3px; }
+  #hudSpeed { top:calc(10px + env(safe-area-inset-top)); right:16px; text-align:right; }
+  #hudSpeed .num { font-size:30px; font-weight:800; line-height:1; }
+  #hudSpeed .lab { font-size:11px; font-weight:600; opacity:.85; letter-spacing:2px; margin-top:3px; }
+  #callout { top:22%; left:0; right:0; text-align:center; font-size:26px; font-weight:800; letter-spacing:3px; opacity:0; transition:opacity .25s; color:#ffe9a8; }
+  .overlay { position:fixed; inset:0; z-index:10; display:flex; flex-direction:column; align-items:center; justify-content:center; background:linear-gradient(180deg, rgba(8,16,32,.25), rgba(8,16,32,.55)); color:#fff; text-align:center; padding:24px; }
+  .overlay h1 { font-size:44px; font-weight:900; letter-spacing:6px; text-shadow:0 2px 18px rgba(0,0,0,.45); }
+  .overlay .sub { margin-top:6px; font-size:13px; letter-spacing:2.5px; opacity:.9; }
+  .btn { pointer-events:auto; margin-top:18px; min-width:250px; padding:16px 22px; border-radius:14px; border:1px solid rgba(255,255,255,.35);
+         background:rgba(13,26,46,.72); color:#fff; font-size:19px; font-weight:800; letter-spacing:2px; cursor:pointer; backdrop-filter: blur(6px); }
+  .btn:active { transform:scale(.97); }
+  .btn small { display:block; margin-top:4px; font-size:12px; font-weight:600; letter-spacing:1px; opacity:.8; }
+  .bests { margin-top:20px; font-size:13px; letter-spacing:1.5px; opacity:.92; line-height:1.7; }
+  .note { position:absolute; bottom:calc(14px + env(safe-area-inset-bottom)); left:0; right:0; font-size:11px; letter-spacing:1.5px; opacity:.75; padding:0 20px; }
+  #overStats { font-size:20px; font-weight:700; letter-spacing:1px; line-height:1.6; margin-top:8px; }
+  #stabBtn { position:fixed; z-index:6; right:16px; bottom:calc(20px + env(safe-area-inset-bottom)); width:86px; height:86px; border-radius:50%;
+             border:1px solid rgba(255,255,255,.4); background:rgba(13,26,46,.55); color:#fff; font-size:11px; font-weight:800; letter-spacing:1px;
+             display:none; align-items:center; justify-content:center; text-align:center; backdrop-filter: blur(4px); }
+  #loading { position:fixed; inset:0; z-index:20; display:flex; align-items:center; justify-content:center; color:#cfe2ff; background:#0b1220; font-size:14px; letter-spacing:3px; }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+
+<div id="loading">STARTING ENGINE…</div>
+
+<div class="hud" id="hudDist"><div class="num">0</div><div class="lab">METERS</div></div>
+<div class="hud" id="hudSpeed"><div class="num">0</div><div class="lab">KM/H</div></div>
+<div class="hud" id="callout"></div>
+<div id="stabBtn">HOLD<br>STABILIZE</div>
+
+<div class="overlay" id="menu">
+  <h1>RAMPED</h1>
+  <div class="sub">CUSTOM C++ ENGINE EXPERIMENT</div>
+  <button class="btn" id="btnUp">RAMP UP<small>climb the sky</small></button>
+  <button class="btn" id="btnDown">RAMP DOWN<small>gravity is your engine</small></button>
+  <div class="bests" id="menuBests"></div>
+  <div class="note">Steer: drag or ◀ ▶ &nbsp;·&nbsp; Air pitch: drag up/down or ▲ ▼ &nbsp;·&nbsp; Stabilize: hold button or SPACE</div>
+</div>
+
+<div class="overlay hidden" id="over">
+  <h1>RUN OVER</h1>
+  <div id="overStats"></div>
+  <button class="btn" id="btnAgain">RUN IT AGAIN</button>
+  <button class="btn" id="btnMenu">MENU</button>
+</div>
+
+<script src="wasm_b64.js"></script>
+<script>
+(function(){
+  "use strict";
+  var canvas = document.getElementById('canvas');
+  function fit(){ canvas.width = Math.floor(innerWidth * Math.min(devicePixelRatio||1, 2)); canvas.height = Math.floor(innerHeight * Math.min(devicePixelRatio||1, 2)); }
+  addEventListener('resize', fit); fit();
+
+  var steer = 0, pitch = 0, stab = false;
+  var keys = {};
+  addEventListener('keydown', function(e){ keys[e.code] = true; if (e.code==='Space') e.preventDefault(); });
+  addEventListener('keyup', function(e){ keys[e.code] = false; });
+
+  // Touch / pointer: horizontal drag position steers, vertical drag pitches (air).
+  var pointers = new Map();
+  function updPointers(){
+    if (pointers.size === 1) {
+      var p = pointers.values().next().value;
+      steer = Math.max(-1, Math.min(1, (p.x / innerWidth - 0.5) * 2.2));
+      pitch = Math.max(-1, Math.min(1, (0.5 - p.y / innerHeight) * 2.0));
+    } else if (pointers.size >= 2) { stab = true; }
+    if (pointers.size === 0) { steer = 0; pitch = 0; if (!stabHeld) stab = false; }
+  }
+  var stabHeld = false;
+  canvas.addEventListener('pointerdown', function(e){ pointers.set(e.pointerId, {x:e.clientX, y:e.clientY}); updPointers(); });
+  canvas.addEventListener('pointermove', function(e){ if (pointers.has(e.pointerId)) { pointers.set(e.pointerId, {x:e.clientX, y:e.clientY}); updPointers(); } });
+  function pEnd(e){ pointers.delete(e.pointerId); updPointers(); }
+  canvas.addEventListener('pointerup', pEnd); canvas.addEventListener('pointercancel', pEnd);
+
+  var stabBtn = document.getElementById('stabBtn');
+  stabBtn.addEventListener('pointerdown', function(e){ e.preventDefault(); stabHeld = true; stab = true; });
+  addEventListener('pointerup', function(){ stabHeld = false; if (pointers.size < 2) stab = false; });
+
+  var calloutEl = document.getElementById('callout'), calloutTimer = 0;
+  window.__reCallout = function(txt){
+    calloutEl.textContent = txt; calloutEl.style.opacity = 1;
+    clearTimeout(calloutTimer);
+    calloutTimer = setTimeout(function(){ calloutEl.style.opacity = 0; }, 1400);
+  };
+  var lastMode = 1, running = false;
+  function bests(){ try { return JSON.parse(localStorage.getItem('rampedEngineBests') || '{"0":0,"1":0}'); } catch(e){ return {"0":0,"1":0}; } }
+  function showBests(){
+    var b = bests();
+    document.getElementById('menuBests').innerHTML =
+      'BEST UP&nbsp;&nbsp;' + Math.floor(b["0"]).toLocaleString() + ' m<br>BEST DOWN&nbsp;&nbsp;' + Math.floor(b["1"]).toLocaleString() + ' m';
+  }
+  window.__reStarted = function(mode){
+    running = true; lastMode = mode;
+    document.getElementById('menu').classList.add('hidden');
+    document.getElementById('over').classList.add('hidden');
+    if (matchMedia('(pointer: coarse)').matches) stabBtn.style.display = 'flex';
+  };
+  window.__reRunOver = function(dist, mode){
+    running = false;
+    var b = bests(), isBest = dist > (b[String(mode)] || 0);
+    if (isBest) { b[String(mode)] = dist; try { localStorage.setItem('rampedEngineBests', JSON.stringify(b)); } catch(e){} }
+    document.getElementById('overStats').innerHTML =
+      Math.floor(dist).toLocaleString() + ' m &nbsp;·&nbsp; ' + (mode === 0 ? 'RAMP UP' : 'RAMP DOWN') +
+      (isBest ? '<br>NEW BEST' : '<br>best ' + Math.floor(b[String(mode)]).toLocaleString() + ' m');
+    document.getElementById('over').classList.remove('hidden');
+    stabBtn.style.display = 'none';
+    showBests();
+  };
+
+  window.Module = {
+    canvas: canvas,
+    wasmBinary: (window.__WASM_B64 ? Uint8Array.from(atob(window.__WASM_B64), function(c){ return c.charCodeAt(0); }) : undefined),
+    onRuntimeInitialized: function(){
+      document.getElementById('loading').classList.add('hidden');
+      showBests();
+      var distEl = document.querySelector('#hudDist .num'), spdEl = document.querySelector('#hudSpeed .num');
+      (function poll(){
+        if (Module._re_get_dist) {
+          distEl.textContent = Math.floor(Module._re_get_dist()).toLocaleString();
+          spdEl.textContent = Math.round(Module._re_get_speed() * 3.6).toLocaleString();
+          var ks = (keys['ArrowLeft']||keys['KeyA'] ? -1 : 0) + (keys['ArrowRight']||keys['KeyD'] ? 1 : 0);
+          var kp = (keys['ArrowDown']||keys['KeyS'] ? -1 : 0) + (keys['ArrowUp']||keys['KeyW'] ? 1 : 0);
+          var s = pointers.size ? steer : ks, p = pointers.size ? pitch : kp;
+          Module._re_set_input(s, p, (stab || keys['Space']) ? 1 : 0);
+        }
+        requestAnimationFrame(poll);
+      })();
+    }
+  };
+  document.getElementById('btnUp').addEventListener('click', function(){ Module._re_start(0); });
+  document.getElementById('btnDown').addEventListener('click', function(){ Module._re_start(1); });
+  document.getElementById('btnAgain').addEventListener('click', function(){ Module._re_start(lastMode); });
+  document.getElementById('btnMenu').addEventListener('click', function(){
+    document.getElementById('over').classList.add('hidden');
+    document.getElementById('menu').classList.remove('hidden');
+    location.reload();
+  });
+})();
+</script>
+<script src="engine.js"></script>
+</body>
+</html>
