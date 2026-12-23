@@ -30,6 +30,10 @@
   #stabBtn { position:fixed; z-index:6; right:16px; bottom:calc(20px + env(safe-area-inset-bottom)); width:86px; height:86px; border-radius:50%;
              border:1px solid rgba(255,255,255,.4); background:rgba(13,26,46,.55); color:#fff; font-size:11px; font-weight:800; letter-spacing:1px;
              display:none; align-items:center; justify-content:center; text-align:center; backdrop-filter: blur(4px); }
+  #btnEnd { position:fixed; z-index:6; left:16px; bottom:calc(20px + env(safe-area-inset-bottom)); padding:12px 16px; border-radius:12px;
+            border:1px solid rgba(255,255,255,.4); background:rgba(13,26,46,.55); color:#fff; font-size:12px; font-weight:800; letter-spacing:1.5px;
+            display:none; cursor:pointer; backdrop-filter: blur(4px); }
+  #btnEnd:active { transform:scale(.96); }
   #loading { position:fixed; inset:0; z-index:20; display:flex; align-items:center; justify-content:center; color:#cfe2ff; background:#0b1220; font-size:14px; letter-spacing:3px; }
   .hidden { display:none !important; }
 </style>
@@ -43,6 +47,7 @@
 <div class="hud" id="hudSpeed"><div class="num">0</div><div class="lab">KM/H</div></div>
 <div class="hud" id="callout"></div>
 <div id="stabBtn">HOLD<br>STABILIZE</div>
+<button id="btnEnd">END RUN</button>
 
 <div class="overlay" id="menu">
   <h1>RAMPED</h1>
@@ -106,10 +111,12 @@
     document.getElementById('menuBests').innerHTML =
       'BEST UP&nbsp;&nbsp;' + Math.floor(b["0"]).toLocaleString() + ' m<br>BEST DOWN&nbsp;&nbsp;' + Math.floor(b["1"]).toLocaleString() + ' m';
   }
+  var btnEnd = document.getElementById('btnEnd');
   window.__reStarted = function(mode){
     running = true; lastMode = mode;
     document.getElementById('menu').classList.add('hidden');
     document.getElementById('over').classList.add('hidden');
+    btnEnd.style.display = 'block';
     if (matchMedia('(pointer: coarse)').matches) stabBtn.style.display = 'flex';
   };
   window.__reRunOver = function(dist, mode){
@@ -121,6 +128,7 @@
       (isBest ? '<br>NEW BEST' : '<br>best ' + Math.floor(b[String(mode)]).toLocaleString() + ' m');
     document.getElementById('over').classList.remove('hidden');
     stabBtn.style.display = 'none';
+    btnEnd.style.display = 'none';
     showBests();
   };
 
@@ -144,6 +152,7 @@
       })();
     }
   };
+  btnEnd.addEventListener('click', function(){ if (Module._re_end_run) Module._re_end_run(); });
   document.getElementById('btnUp').addEventListener('click', function(){ Module._re_start(0); });
   document.getElementById('btnDown').addEventListener('click', function(){ Module._re_start(1); });
   document.getElementById('btnAgain').addEventListener('click', function(){ Module._re_start(lastMode); });
