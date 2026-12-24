@@ -316,7 +316,7 @@ static bool  g_running = false;
 // spawn straight stays gentle. Phases come from a per-run seed (resetRun),
 // so every run's layout differs.
 static float g_ph1 = 0.0f, g_ph2 = 0.0f, g_ph3 = 0.0f; // centerline phases
-static float g_q1 = 0.0f, g_q2 = 0.0f;                  // rolling-base phases
+static float g_q1 = 0.0f, g_q2 = 0.0f;                  // (legacy phases, unused since the flat-track change)
 static unsigned int g_runCounter = 0;
 static float centerRaw(float z) {
     return 30.0f * std::sin(z * 0.0021f + g_ph1)
@@ -342,18 +342,12 @@ static float centerC2(float z) { // numeric second derivative of C
 // C'' > 0 -> bankTilt = -C'' * k. (Verified numerically in the build report.)
 static float bankTilt(float z) { return clampf(-centerC2(z) * 1600.0f, -0.30f, 0.30f); }
 // Flattened terrain (George: "flatten the track"): the constant grade is
-// gone; what remains is rolling ground — long swells, a medium roll, and the
-// small ripple term kept from the old undulation.
-static float rollingBase(float z) {
-    return 2.2f * std::sin(z * 0.016f + g_q1)
-         + 1.1f * std::sin(z * 0.043f + g_q2)
-         + 0.15f * std::sin(z * 0.11f);
-}
-static float baseY(float z) { return rollingBase(z); }
-// Kickers: every 7th segment is a leaning dome. Lean direction from a seeded hash.
-static bool isKicker(int seg) { return seg >= 4 && (seg % 7) == 3; }
-static float kickerLean(int seg) { return (hash1((float)seg * 3.17f) - 0.5f) * 2.0f * 0.85f; } // -0.85..0.85
-static float kickerHeight(int seg) { return 2.6f + hash1((float)seg * 1.71f) * 1.6f; }
+// FLAT TRACK (George, Dec 23 2026: "Remove the jumps. Just flat track no
+// jumps"). The rolling swells and the kicker domes are both gone: the floor
+// is level everywhere. What still shapes the surface is the centerline's
+// banking in turns and the channel walls — the turns George asked for,
+// not jumps.
+static float baseY(float z) { (void)z; return 0.0f; }
 // Hot Wheels channel wall (George, Dec 23 2026): beyond the floor edge the
 // surface rises along a banked curve to a 2.2 m wall top at |x| = 8.1, held
 // to the ribbon edge 8.6. pow(smoothstep, 1.5) keeps the foot gentle (flat
@@ -367,25 +361,12 @@ static float wallHeight(float ax) {
     return WALL_H * std::pow(s, 1.5f);
 }
 // Full surface height of the ribbon at world (x, z). The lateral coordinate
-// is measured from the centerline: lat = x - C(z). Surface = rolling base
-// + banking (lat * bankTilt) + kicker dome/lean (floor only) + channel wall.
+// is measured from the centerline: lat = x - C(z). Surface = flat base (0)
+// + banking (lat * bankTilt) + channel wall. No jumps (George, Dec 23 2026).
 static float trackY(float x, float z) {
     float lat = x - centerC(z);
     float y = baseY(z) + lat * bankTilt(z);
-    float lc = clampf(lat, -HALF_W, HALF_W); // kicker/lean terms live on the floor only
-    float sf = z / SEG;
-    int seg = (int)std::floor(sf);
-    for (int s = seg - 1; s <= seg + 1; s++) {
-        if (!isKicker(s)) continue;
-        float t = (z - s * SEG) / SEG;               // 0..1 across the kicker segment
-        if (t < -0.25f || t > 1.25f) continue;
-        float dome = std::sin(clampf(t, 0.0f, 1.0f) * 3.14159f);
-        dome = std::pow(dome, 1.4f);
-        float edge = smoothstepf(-0.25f, 0.05f, t) * (1.0f - smoothstepf(0.95f, 1.25f, t));
-        y += kickerHeight(s) * dome * edge;
-        y += kickerLean(s) * (lc / HALF_W) * dome * edge * 2.2f;  // the lean that walks you sideways
-    }
-    y += wallHeight(std::fabs(lat)); // the channel wall rides the terrain and the kickers too
+    y += wallHeight(std::fabs(lat)); // the channel wall
     return y;
 }
 // ---- Boost pads (George, Dec 23 2026: "a speed booster every so often"):
